@@ -17,7 +17,7 @@ class TextRequest(BaseModel):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        origin.strip()
+        origin.strip().rstrip("/")
         for origin in settings.CORS_ORIGINS.split(",")
         if origin.strip()
     ],

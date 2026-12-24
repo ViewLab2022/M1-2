@@ -9,6 +9,7 @@ class FirestoreRepository:
     def __init__(self):
         self.collection_name = "trends"
         self.db = None
+        self.init_error = "Firestore credentials are not configured"
 
         try:
             if settings.FIRESTORE_CREDENTIALS_JSON:
@@ -32,11 +33,12 @@ class FirestoreRepository:
             self.db = firestore.Client(project=settings.FIRESTORE_PROJECT_ID, credentials=credentials)
             print("✅ Firestore 연결 성공!")
         except Exception as e:
-            print(f"❌ Firestore 초기화 실패: {e}")
+            self.init_error = "Firestore credentials are invalid; check the server configuration"
+            print(f"❌ Firestore 초기화 실패: {type(e).__name__}")
 
     def _require_db(self):
         if self.db is None:
-            raise RuntimeError("Firestore credentials are not configured")
+            raise RuntimeError(self.init_error)
 
     def save_timeseries_data(self, user_id: str, data: dict) -> str:
         """서비스에서 dict로 변환된 데이터를 받아 저장합니다."""

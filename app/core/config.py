@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     # .env 파일에서 읽어올 변수들 (기본값 설정으로 에러 방지)
     FIRESTORE_PROJECT_ID: str = "k-beauty-intellegence-chat-bot"
     GEMINI_API_KEY: str = "" # .env에 없으면 빈 값
+    GEMINI_MODEL: str = "gemini-3.6-flash"
     FIRESTORE_CREDENTIALS_JSON: str = ""
     GOOGLE_APPLICATION_CREDENTIALS: str = str(BASE_DIR / "serviceAccountKey.json")
     CORS_ORIGINS: str = "*"

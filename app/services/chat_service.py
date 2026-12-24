@@ -4,7 +4,7 @@ from app.core.config import settings
 class ChatService:
     def __init__(self):
         self.client = genai.Client(api_key=settings.GEMINI_API_KEY) if settings.GEMINI_API_KEY else None
-        self.model = 'gemini-2.0-flash'
+        self.model = settings.GEMINI_MODEL
 
     async def generate_chat_response(self, user_message: str) -> str:
         try:

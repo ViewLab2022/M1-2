@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import './App.css'
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
+const API_BASE_URL = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL)
 const DEFAULT_USER_ID = 'user_123'
 const SETTINGS_KEY = 'kbeauty-dashboard-settings'
+
+function normalizeBaseUrl(value) {
+  return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : ''
+}
 
 function getSavedSettings() {
   const saved = window.localStorage.getItem(SETTINGS_KEY)
@@ -15,10 +19,7 @@ function getSavedSettings() {
   try {
     const parsed = JSON.parse(saved)
     return {
-      baseUrl:
-        (typeof parsed.baseUrl === 'string' ? parsed.baseUrl : API_BASE_URL)
-          .trim()
-          .replace(/\/+$/, ''),
+      baseUrl: normalizeBaseUrl(parsed.baseUrl) || API_BASE_URL,
       userId: typeof parsed.userId === 'string' ? parsed.userId : DEFAULT_USER_ID,
     }
   } catch {
@@ -255,7 +256,7 @@ function App() {
     event.preventDefault()
     setConnectionError('')
 
-    const baseUrl = baseUrlInput.trim().replace(/\/+$/, '')
+    const baseUrl = normalizeBaseUrl(baseUrlInput)
     const userId = userIdInput.trim()
 
     if (!baseUrl || !userId) {
@@ -487,7 +488,9 @@ function App() {
               <strong>데이터를 불러오지 못했습니다.</strong>
               <p>{dashboardError}</p>
               <p className="error-hint">
-                백엔드가 실행 중인지, 사용자 ID가 맞는지, 서버 CORS에서 이 Vercel 도메인을 허용하는지 확인해 주세요.
+                {dashboardError.includes('(HTTP 503)')
+                  ? '백엔드의 데이터베이스 설정을 확인해 주세요. Render의 FIRESTORE_CREDENTIALS_JSON 환경 변수에 유효한 서비스 계정 JSON이 필요합니다.'
+                  : '백엔드가 실행 중인지, 사용자 ID가 맞는지, 서버 CORS에서 이 Vercel 도메인을 허용하는지 확인해 주세요.'}
               </p>
               {dashboardError.includes('(HTTP 404)') && (
                 <button

@@ -13,14 +13,22 @@ def health_check():
 class TextRequest(BaseModel):
     text: str
 
+def parse_cors_origins(value: str) -> list[str]:
+    """쉼표로 구분된 주소를 브라우저의 Origin 형식으로 맞춥니다. 프로토콜이 없으면 https://를 붙입니다."""
+    origins = []
+    for item in value.split(","):
+        origin = item.strip().rstrip("/")
+        if not origin:
+            continue
+        if origin != "*" and "://" not in origin:
+            origin = f"https://{origin}"
+        origins.append(origin)
+    return origins
+
 # CORS 설정 추가
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        origin.strip().rstrip("/")
-        for origin in settings.CORS_ORIGINS.split(",")
-        if origin.strip()
-    ],
+    allow_origins=parse_cors_origins(settings.CORS_ORIGINS),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
+import { topicShares, topicsOf, toArticles } from './alerts'
 import './App.css'
 
 const API_BASE_URL = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL)
 const DEFAULT_USER_ID = 'user_123'
+const RETRY_DELAYS_MS = [5000, 10000, 15000, 20000, 20000, 20000]
 const SETTINGS_KEY = 'kbeauty-dashboard-settings'
 
 function normalizeBaseUrl(value) {
@@ -27,6 +29,40 @@ function getSavedSettings() {
   }
 }
 
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        reject(signal.reason)
+      },
+      { once: true },
+    )
+  })
+}
+
+// Render 무료 서버는 접속이 없으면 꺼지고, 켜지는 동안에는 연결이 실패하거나 429·502·504를 반환합니다.
+async function requestJsonWhenAwake(url, options) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await requestJson(url, options)
+    } catch (error) {
+      const isWaking =
+        error instanceof TypeError || [429, 502, 504].includes(error?.status)
+      if (
+        options.signal.aborted ||
+        !isWaking ||
+        attempt >= RETRY_DELAYS_MS.length
+      ) {
+        throw error
+      }
+      await wait(RETRY_DELAYS_MS[attempt], options.signal)
+    }
+  }
+}
+
 async function requestJson(url, options) {
   const response = await fetch(url, options)
   const body = await response.text()
@@ -43,11 +79,13 @@ async function requestJson(url, options) {
       typeof data === 'object' && data !== null
         ? data.detail || data.message
         : data
-    throw new Error(
+    const error = new Error(
       typeof detail === 'string' && detail
         ? `${detail} (HTTP ${response.status})`
         : `요청에 실패했습니다. (HTTP ${response.status})`,
     )
+    error.status = response.status
+    throw error
   }
 
   return data
@@ -73,87 +111,26 @@ function formatDate(value) {
   }).format(date)
 }
 
-function TrendChart({ points }) {
-  const chartPoints = useMemo(() => {
-    return points
-      .filter(
-        (point) =>
-          Number.isFinite(Number(point.value)) &&
-          point.timestamp &&
-          !Number.isNaN(new Date(point.timestamp).getTime()),
-      )
-      .sort(
-        (left, right) =>
-          new Date(left.timestamp).getTime() - new Date(right.timestamp).getTime(),
-      )
-      .slice(-30)
-  }, [points])
-
-  if (!chartPoints.length) {
-    return (
-      <div className="empty-chart">
-        <span className="empty-chart-mark" aria-hidden="true">✳</span>
-        <p>표시할 트렌드 데이터가 없습니다.</p>
-      </div>
-    )
-  }
-
-  const values = chartPoints.map((point) => Number(point.value))
-  const min = Math.min(...values)
-  const max = Math.max(...values)
-  const range = max - min || 1
-  const chartCoordinates = chartPoints.map((point, index) => ({
-    x: chartPoints.length === 1 ? 350 : 30 + (index / (chartPoints.length - 1)) * 640,
-    y: 180 - ((Number(point.value) - min) / range) * 145,
-    value: Number(point.value),
-    timestamp: point.timestamp,
-  }))
-  const line = chartCoordinates
-    .map(({ x, y }) => `${x},${y}`)
-    .join(' ')
-  const area = `30,190 ${line} 670,190`
-
+function TopicShares({ shares }) {
   return (
-    <div className="chart-wrap">
-      <svg
-        className="trend-chart"
-        viewBox="0 0 700 220"
-        role="img"
-        aria-label="최근 트렌드 지수 변화 그래프"
-        preserveAspectRatio="none"
-      >
-        {[35, 83, 132, 180].map((y) => (
-          <line
-            key={y}
-            x1="30"
-            y1={y}
-            x2="670"
-            y2={y}
-            className="chart-grid"
-          />
-        ))}
-        <polygon points={area} className="chart-area" />
-        <polyline points={line} className="chart-line" />
-        {chartCoordinates.map((point) => (
-          <circle
-            key={`${point.timestamp}-${point.x}`}
-            cx={point.x}
-            cy={point.y}
-            r="3.5"
-            className="chart-dot"
-          >
-            <title>
-              {formatDate(point.timestamp)} · {formatNumber(point.value)}
-            </title>
-          </circle>
-        ))}
-      </svg>
-      <div className="chart-axis">
-        <span>{formatDate(chartPoints[0].timestamp)}</span>
-        <span>최근 30개 데이터</span>
-        <span>{formatDate(chartPoints[chartPoints.length - 1].timestamp)}</span>
-      </div>
-    </div>
+    <ul className="topic-list">
+      {shares.topics.map((topic) => (
+        <li key={topic.name}>
+          <div className="topic-heading">
+            <span>{topic.name}</span>
+            <strong>{Math.round(topic.recent)}%</strong>
+          </div>
+          <div className="topic-track" aria-hidden="true">
+            <span style={{ width: `${topic.recent}%` }} />
+          </div>
+          <span className="topic-previous">
+            {topic.previous === null
+              ? '직전 4주 자료 없음'
+              : `직전 4주 ${Math.round(topic.previous)}%`}
+          </span>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -165,16 +142,12 @@ function App() {
     settings.baseUrl ? settings : null,
   )
   const [connectionError, setConnectionError] = useState('')
-  const [dashboard, setDashboard] = useState({
-    points: [],
-    summary: null,
-  })
+  const [points, setPoints] = useState([])
   const [dashboardState, setDashboardState] = useState(() =>
     settings.baseUrl ? 'loading' : 'idle',
   )
   const [dashboardError, setDashboardError] = useState('')
   const [refreshVersion, setRefreshVersion] = useState(0)
-  const [isSeeding, setIsSeeding] = useState(false)
   const [chatInput, setChatInput] = useState('')
   const [chatMessages, setChatMessages] = useState([])
   const [isSending, setIsSending] = useState(false)
@@ -189,26 +162,20 @@ function App() {
     const encodedUserId = encodeURIComponent(connection.userId)
     const root = connection.baseUrl
 
-    Promise.all([
-      requestJson(
-        `${root}/api/v1/timeseries/trends/chart/${encodedUserId}`,
-        { signal: controller.signal },
-      ),
-      requestJson(
-        `${root}/api/v1/timeseries/trends/summary/${encodedUserId}`,
-        { signal: controller.signal },
-      ),
-    ])
-      .then(([points, summary]) => {
+    requestJsonWhenAwake(
+      `${root}/api/v1/timeseries/trends/chart/${encodedUserId}`,
+      { signal: controller.signal },
+    )
+      .then((result) => {
         if (controller.signal.aborted) {
           return
         }
 
-        if (!Array.isArray(points)) {
+        if (!Array.isArray(result)) {
           throw new Error('차트 API가 배열 형식의 데이터를 반환하지 않았습니다.')
         }
 
-        setDashboard({ points, summary })
+        setPoints(result)
         setDashboardState('success')
       })
       .catch((error) => {
@@ -216,7 +183,7 @@ function App() {
           return
         }
 
-        setDashboard({ points: [], summary: null })
+        setPoints([])
         setDashboardError(
           error instanceof Error ? error.message : '백엔드 요청에 실패했습니다.',
         )
@@ -226,31 +193,8 @@ function App() {
     return () => controller.abort()
   }, [connection, refreshVersion])
 
-  const latestPoint = useMemo(() => {
-    return [...dashboard.points]
-      .filter(
-        (point) =>
-          Number.isFinite(Number(point.value)) &&
-          point.timestamp &&
-          !Number.isNaN(new Date(point.timestamp).getTime()),
-      )
-      .sort(
-        (left, right) =>
-          new Date(right.timestamp).getTime() -
-          new Date(left.timestamp).getTime(),
-      )[0]
-  }, [dashboard.points])
-
-  const recentPoints = useMemo(() => {
-    return [...dashboard.points]
-      .filter((point) => point.timestamp)
-      .sort(
-        (left, right) =>
-          new Date(right.timestamp).getTime() -
-          new Date(left.timestamp).getTime(),
-      )
-      .slice(0, 5)
-  }, [dashboard.points])
+  const articles = useMemo(() => toArticles(points), [points])
+  const shares = useMemo(() => topicShares(articles), [articles])
 
   function connectBackend(event) {
     event.preventDefault()
@@ -290,41 +234,12 @@ function App() {
     setSettings(nextSettings)
     setBaseUrlInput(baseUrl)
     setUserIdInput(userId)
-    setDashboard({ points: [], summary: null })
+    setPoints([])
     setDashboardState('loading')
     setDashboardError('')
     setConnection(nextSettings)
     setChatMessages([])
     setChatError('')
-  }
-
-  async function seedSampleData() {
-    if (!connection) {
-      return
-    }
-
-    setIsSeeding(true)
-    setDashboardError('')
-
-    try {
-      const result = await requestJson(
-        `${connection.baseUrl}/api/v1/timeseries/trends/seed/${encodeURIComponent(connection.userId)}`,
-        { method: 'POST' },
-      )
-
-      if (result?.status === 'error') {
-        throw new Error(result.message || '샘플 데이터를 생성하지 못했습니다.')
-      }
-
-      setDashboardState('loading')
-      setRefreshVersion((version) => version + 1)
-    } catch (error) {
-      setDashboardError(
-        error instanceof Error ? error.message : '샘플 데이터 생성에 실패했습니다.',
-      )
-    } finally {
-      setIsSeeding(false)
-    }
   }
 
   async function sendMessage(event) {
@@ -476,7 +391,7 @@ function App() {
             <span className="loading-spinner" />
             <div>
               <strong>백엔드 데이터를 불러오고 있어요.</strong>
-              <p>Firestore 트렌드 기록을 확인하는 중입니다.</p>
+              <p>서버가 절전 상태였다면 켜지는 데 1~2분 걸릴 수 있습니다.</p>
             </div>
           </div>
         )}
@@ -490,155 +405,97 @@ function App() {
               <p className="error-hint">
                 {dashboardError.includes('(HTTP 503)')
                   ? '백엔드의 데이터베이스 설정을 확인해 주세요. Render의 FIRESTORE_CREDENTIALS_JSON 환경 변수에 유효한 서비스 계정 JSON이 필요합니다.'
-                  : '백엔드가 실행 중인지, 사용자 ID가 맞는지, 서버 CORS에서 이 Vercel 도메인을 허용하는지 확인해 주세요.'}
+                  : dashboardError.includes('(HTTP 404)')
+                    ? '이 사용자 ID로 저장된 데이터가 없습니다. 사용자 ID와 구글 알리미 수집(Apps Script) 실행 결과를 확인해 주세요.'
+                    : '백엔드가 실행 중인지, 사용자 ID가 맞는지, 서버 CORS에서 이 Vercel 도메인을 허용하는지 확인해 주세요.'}
               </p>
-              {dashboardError.includes('(HTTP 404)') && (
-                <button
-                  className="button button-dark seed-button"
-                  type="button"
-                  onClick={seedSampleData}
-                  disabled={isSeeding}
-                >
-                  {isSeeding ? '샘플 생성 중…' : '이 사용자에게 샘플 데이터 105개 생성'}
-                </button>
-              )}
             </div>
           </div>
         )}
 
-        {dashboardState === 'success' && (
+        {dashboardState === 'success' && !articles.length && (
+          <div className="notice-card">
+            <span className="notice-icon" aria-hidden="true">!</span>
+            <div>
+              <strong>아직 저장된 구글 알리미 기사가 없습니다.</strong>
+              <p>Google Apps Script에서 setup 함수를 한 번 실행한 뒤 새로고침해 주세요.</p>
+            </div>
+          </div>
+        )}
+
+        {dashboardState === 'success' && articles.length > 0 && (
           <>
-            <div className="stats-grid">
+            <div className="stats-grid stats-grid-three">
               <article className="stat-card stat-primary">
                 <div className="stat-topline">
-                  <span>가장 최근 트렌드</span>
+                  <span>최근 7일 최다 주제</span>
                   <span className="stat-icon">✳</span>
                 </div>
-                <strong>{latestPoint ? formatNumber(latestPoint.value) : '—'}</strong>
+                <strong className="stat-text">{shares.topics[0].name}</strong>
                 <span className="stat-caption">
-                  {latestPoint ? formatDate(latestPoint.timestamp) : '데이터 없음'}
+                  기사 {shares.recentCount}건 중 {Math.round(shares.topics[0].recent)}%
                 </span>
                 <span className="stat-decoration" aria-hidden="true">✳</span>
               </article>
               <article className="stat-card">
                 <div className="stat-topline">
-                  <span>전체 평균</span>
+                  <span>마지막 수신일</span>
                   <span className="stat-icon icon-lilac">↗</span>
                 </div>
-                <strong>
-                  {dashboard.summary
-                    ? formatNumber(dashboard.summary.average)
-                    : '—'}
-                </strong>
-                <span className="stat-caption">트렌드 지수 평균</span>
+                <strong className="stat-text">{formatDate(articles[0].time)}</strong>
+                <span className="stat-caption">구글 알리미 「K 뷰티」</span>
               </article>
               <article className="stat-card">
                 <div className="stat-topline">
-                  <span>최고 트렌드 지수</span>
-                  <span className="stat-icon icon-peach">↑</span>
-                </div>
-                <strong>
-                  {dashboard.summary
-                    ? formatNumber(dashboard.summary.max_value)
-                    : '—'}
-                </strong>
-                <span className="stat-caption">기록된 최댓값</span>
-              </article>
-              <article className="stat-card">
-                <div className="stat-topline">
-                  <span>데이터 포인트</span>
+                  <span>모은 기사</span>
                   <span className="stat-icon icon-green">◎</span>
                 </div>
-                <strong>
-                  {dashboard.summary
-                    ? formatNumber(dashboard.summary.count)
-                    : formatNumber(dashboard.points.length)}
-                </strong>
-                <span className="stat-caption">수집된 전체 기록</span>
+                <strong>{formatNumber(articles.length)}</strong>
+                <span className="stat-caption">
+                  {formatDate(articles[articles.length - 1].time)}부터, 중복 링크 제외
+                </span>
               </article>
             </div>
 
             <div className="content-grid">
-              <article className="panel trend-panel">
+              <article className="panel">
                 <div className="panel-heading">
                   <div>
-                    <span className="section-kicker">TREND INDEX</span>
-                    <h3>K-뷰티 트렌드 변화</h3>
+                    <span className="section-kicker">LATEST ARTICLES</span>
+                    <h3>최근 기사</h3>
                   </div>
-                  <span className="panel-badge">최근 30개 기록</span>
+                  <span className="panel-badge">최신 10건</span>
                 </div>
-                <TrendChart points={dashboard.points} />
-                <div className="chart-legend">
-                  <span className="legend-dot" /> K-뷰티 트렌드 지수
-                </div>
-              </article>
-
-              <article className="panel range-panel">
-                <div className="panel-heading">
-                  <div>
-                    <span className="section-kicker">AT A GLANCE</span>
-                    <h3>지수 범위</h3>
-                  </div>
-                  <span className="range-sparkle" aria-hidden="true">✳</span>
-                </div>
-                <div className="range-value">
-                  <span>최고</span>
-                  <strong>
-                    {dashboard.summary
-                      ? formatNumber(dashboard.summary.max_value)
-                      : '—'}
-                  </strong>
-                </div>
-                <div className="range-track"><span /></div>
-                <div className="range-value range-low">
-                  <span>최저</span>
-                  <strong>
-                    {dashboard.summary
-                      ? formatNumber(dashboard.summary.min_value)
-                      : '—'}
-                  </strong>
-                </div>
-                <p className="range-footnote">
-                  {dashboard.summary
-                    ? `${dashboard.summary.metric_name} 기준`
-                    : '트렌드 요약을 불러오지 못했습니다.'}
-                </p>
-              </article>
-            </div>
-
-            <article className="panel activity-panel">
-              <div className="panel-heading">
-                <div>
-                  <span className="section-kicker">LATEST SIGNALS</span>
-                  <h3>최근 트렌드 기록</h3>
-                </div>
-                <span className="activity-count">
-                  {formatNumber(dashboard.points.length)}개 기록
-                </span>
-              </div>
-              {recentPoints.length ? (
-                <ul className="activity-list">
-                  {recentPoints.map((point, index) => (
-                    <li key={point.id || `${point.timestamp}-${index}`}>
-                      <span className="activity-marker" aria-hidden="true">
-                        {String(index + 1).padStart(2, '0')}
-                      </span>
-                      <div className="activity-copy">
-                        <strong>{point.content || point.metric_name || '트렌드 데이터'}</strong>
-                        <span>{formatDate(point.timestamp)}</span>
-                      </div>
-                      <span className="activity-value">
-                        {Number.isFinite(Number(point.value))
-                          ? formatNumber(point.value)
-                          : '—'}
+                <ul className="article-list">
+                  {articles.slice(0, 10).map((article) => (
+                    <li key={article.url}>
+                      <a href={article.url} target="_blank" rel="noopener noreferrer">
+                        {article.title}
+                      </a>
+                      <span>
+                        {[article.publisher, formatDate(article.time), ...topicsOf(article.title)]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </span>
                     </li>
                   ))}
                 </ul>
-              ) : (
-                <p className="activity-empty">아직 표시할 기록이 없습니다.</p>
-              )}
-            </article>
+              </article>
+
+              <article className="panel">
+                <div className="panel-heading">
+                  <div>
+                    <span className="section-kicker">TOPIC SHARE</span>
+                    <h3>최근 7일 주제별 비중</h3>
+                  </div>
+                </div>
+                <TopicShares shares={shares} />
+                <p className="range-footnote">
+                  구글 알리미가 고른 콘텐츠(하루 약 10건, 블로그·영상 포함)의 제목을 낱말로 분류한
+                  값입니다. 전체 언론 보도의 비중이 아니며, 한 기사가 여러 주제에 포함될 수 있습니다.
+                </p>
+              </article>
+            </div>
           </>
         )}
       </section>

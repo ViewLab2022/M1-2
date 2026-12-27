@@ -1,0 +1,37 @@
+name: K-뷰티 뉴스 기사 수 수집
+
+on:
+  schedule:
+    - cron: '23 3 * * *' # 매일 12:23 (한국 시간)
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'collector/**'
+      - '.github/workflows/collect-news.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collect-news-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 조회 시험 (저장하지 않음)
+        if: github.event_name == 'pull_request'
+        run: python collector/collect_news_count.py --dry-run
+      - name: 수집 및 저장
+        if: github.event_name != 'pull_request'
+        env:
+          FIRESTORE_CREDENTIALS_JSON: ${{ secrets.FIRESTORE_CREDENTIALS_JSON }}
+        run: |
+          pip install -r collector/requirements.txt
+          python collector/collect_news_count.py

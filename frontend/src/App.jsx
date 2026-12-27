@@ -3,6 +3,8 @@ import './App.css'
 
 const API_BASE_URL = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL)
 const DEFAULT_USER_ID = 'user_123'
+const METRIC_NAME = 'k_beauty_news_count'
+const RETRY_DELAYS_MS = [5000, 10000, 15000, 20000, 20000, 20000]
 const SETTINGS_KEY = 'kbeauty-dashboard-settings'
 
 function normalizeBaseUrl(value) {
@@ -27,6 +29,40 @@ function getSavedSettings() {
   }
 }
 
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        reject(signal.reason)
+      },
+      { once: true },
+    )
+  })
+}
+
+// Render 무료 서버는 접속이 없으면 꺼지고, 켜지는 동안에는 연결이 실패하거나 429·502·504를 반환합니다.
+async function requestJsonWhenAwake(url, options) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await requestJson(url, options)
+    } catch (error) {
+      const isWaking =
+        error instanceof TypeError || [429, 502, 504].includes(error?.status)
+      if (
+        options.signal.aborted ||
+        !isWaking ||
+        attempt >= RETRY_DELAYS_MS.length
+      ) {
+        throw error
+      }
+      await wait(RETRY_DELAYS_MS[attempt], options.signal)
+    }
+  }
+}
+
 async function requestJson(url, options) {
   const response = await fetch(url, options)
   const body = await response.text()
@@ -43,11 +79,13 @@ async function requestJson(url, options) {
       typeof data === 'object' && data !== null
         ? data.detail || data.message
         : data
-    throw new Error(
+    const error = new Error(
       typeof detail === 'string' && detail
         ? `${detail} (HTTP ${response.status})`
         : `요청에 실패했습니다. (HTTP ${response.status})`,
     )
+    error.status = response.status
+    throw error
   }
 
   return data
@@ -119,7 +157,7 @@ function TrendChart({ points }) {
         className="trend-chart"
         viewBox="0 0 700 220"
         role="img"
-        aria-label="최근 트렌드 지수 변화 그래프"
+        aria-label="최근 30일 K-뷰티 기사 수 그래프"
         preserveAspectRatio="none"
       >
         {[35, 83, 132, 180].map((y) => (
@@ -150,7 +188,7 @@ function TrendChart({ points }) {
       </svg>
       <div className="chart-axis">
         <span>{formatDate(chartPoints[0].timestamp)}</span>
-        <span>최근 30개 데이터</span>
+        <span>최근 30일</span>
         <span>{formatDate(chartPoints[chartPoints.length - 1].timestamp)}</span>
       </div>
     </div>
@@ -174,7 +212,6 @@ function App() {
   )
   const [dashboardError, setDashboardError] = useState('')
   const [refreshVersion, setRefreshVersion] = useState(0)
-  const [isSeeding, setIsSeeding] = useState(false)
   const [chatInput, setChatInput] = useState('')
   const [chatMessages, setChatMessages] = useState([])
   const [isSending, setIsSending] = useState(false)
@@ -190,12 +227,12 @@ function App() {
     const root = connection.baseUrl
 
     Promise.all([
-      requestJson(
+      requestJsonWhenAwake(
         `${root}/api/v1/timeseries/trends/chart/${encodedUserId}`,
         { signal: controller.signal },
       ),
-      requestJson(
-        `${root}/api/v1/timeseries/trends/summary/${encodedUserId}`,
+      requestJsonWhenAwake(
+        `${root}/api/v1/timeseries/trends/summary/${encodedUserId}?metric_name=${METRIC_NAME}`,
         { signal: controller.signal },
       ),
     ])
@@ -208,7 +245,11 @@ function App() {
           throw new Error('차트 API가 배열 형식의 데이터를 반환하지 않았습니다.')
         }
 
-        setDashboard({ points, summary })
+        // 차트 API는 모든 지표를 반환하므로, 임의 값인 샘플 지수를 제외합니다.
+        setDashboard({
+          points: points.filter((point) => point.metric_name === METRIC_NAME),
+          summary,
+        })
         setDashboardState('success')
       })
       .catch((error) => {
@@ -296,35 +337,6 @@ function App() {
     setConnection(nextSettings)
     setChatMessages([])
     setChatError('')
-  }
-
-  async function seedSampleData() {
-    if (!connection) {
-      return
-    }
-
-    setIsSeeding(true)
-    setDashboardError('')
-
-    try {
-      const result = await requestJson(
-        `${connection.baseUrl}/api/v1/timeseries/trends/seed/${encodeURIComponent(connection.userId)}`,
-        { method: 'POST' },
-      )
-
-      if (result?.status === 'error') {
-        throw new Error(result.message || '샘플 데이터를 생성하지 못했습니다.')
-      }
-
-      setDashboardState('loading')
-      setRefreshVersion((version) => version + 1)
-    } catch (error) {
-      setDashboardError(
-        error instanceof Error ? error.message : '샘플 데이터 생성에 실패했습니다.',
-      )
-    } finally {
-      setIsSeeding(false)
-    }
   }
 
   async function sendMessage(event) {
@@ -476,7 +488,7 @@ function App() {
             <span className="loading-spinner" />
             <div>
               <strong>백엔드 데이터를 불러오고 있어요.</strong>
-              <p>Firestore 트렌드 기록을 확인하는 중입니다.</p>
+              <p>서버가 절전 상태였다면 켜지는 데 1~2분 걸릴 수 있습니다.</p>
             </div>
           </div>
         )}
@@ -490,18 +502,10 @@ function App() {
               <p className="error-hint">
                 {dashboardError.includes('(HTTP 503)')
                   ? '백엔드의 데이터베이스 설정을 확인해 주세요. Render의 FIRESTORE_CREDENTIALS_JSON 환경 변수에 유효한 서비스 계정 JSON이 필요합니다.'
-                  : '백엔드가 실행 중인지, 사용자 ID가 맞는지, 서버 CORS에서 이 Vercel 도메인을 허용하는지 확인해 주세요.'}
+                  : dashboardError.includes('(HTTP 404)')
+                    ? '이 사용자 ID로 수집된 뉴스 기사 수가 없습니다. GitHub Actions의 뉴스 수집이 성공했는지 확인해 주세요.'
+                    : '백엔드가 실행 중인지, 사용자 ID가 맞는지, 서버 CORS에서 이 Vercel 도메인을 허용하는지 확인해 주세요.'}
               </p>
-              {dashboardError.includes('(HTTP 404)') && (
-                <button
-                  className="button button-dark seed-button"
-                  type="button"
-                  onClick={seedSampleData}
-                  disabled={isSeeding}
-                >
-                  {isSeeding ? '샘플 생성 중…' : '이 사용자에게 샘플 데이터 105개 생성'}
-                </button>
-              )}
             </div>
           </div>
         )}
@@ -511,7 +515,7 @@ function App() {
             <div className="stats-grid">
               <article className="stat-card stat-primary">
                 <div className="stat-topline">
-                  <span>가장 최근 트렌드</span>
+                  <span>최근 일별 기사 수</span>
                   <span className="stat-icon">✳</span>
                 </div>
                 <strong>{latestPoint ? formatNumber(latestPoint.value) : '—'}</strong>
@@ -522,7 +526,7 @@ function App() {
               </article>
               <article className="stat-card">
                 <div className="stat-topline">
-                  <span>전체 평균</span>
+                  <span>하루 평균</span>
                   <span className="stat-icon icon-lilac">↗</span>
                 </div>
                 <strong>
@@ -530,11 +534,11 @@ function App() {
                     ? formatNumber(dashboard.summary.average)
                     : '—'}
                 </strong>
-                <span className="stat-caption">트렌드 지수 평균</span>
+                <span className="stat-caption">일별 기사 수 평균</span>
               </article>
               <article className="stat-card">
                 <div className="stat-topline">
-                  <span>최고 트렌드 지수</span>
+                  <span>하루 최다 기사 수</span>
                   <span className="stat-icon icon-peach">↑</span>
                 </div>
                 <strong>
@@ -546,7 +550,7 @@ function App() {
               </article>
               <article className="stat-card">
                 <div className="stat-topline">
-                  <span>데이터 포인트</span>
+                  <span>수집 일수</span>
                   <span className="stat-icon icon-green">◎</span>
                 </div>
                 <strong>
@@ -554,7 +558,7 @@ function App() {
                     ? formatNumber(dashboard.summary.count)
                     : formatNumber(dashboard.points.length)}
                 </strong>
-                <span className="stat-caption">수집된 전체 기록</span>
+                <span className="stat-caption">집계가 끝난 날짜 수</span>
               </article>
             </div>
 
@@ -562,14 +566,15 @@ function App() {
               <article className="panel trend-panel">
                 <div className="panel-heading">
                   <div>
-                    <span className="section-kicker">TREND INDEX</span>
-                    <h3>K-뷰티 트렌드 변화</h3>
+                    <span className="section-kicker">NEWS COUNT</span>
+                    <h3>K-뷰티 뉴스 기사 수 변화</h3>
                   </div>
-                  <span className="panel-badge">최근 30개 기록</span>
+                  <span className="panel-badge">최근 30일</span>
                 </div>
                 <TrendChart points={dashboard.points} />
                 <div className="chart-legend">
-                  <span className="legend-dot" /> K-뷰티 트렌드 지수
+                  <span className="legend-dot" /> 일별 K-뷰티 관련 기사 수 (UTC 기준) · 출처:{' '}
+                  <a href="https://www.gdeltproject.org/">GDELT Project</a>
                 </div>
               </article>
 
@@ -577,7 +582,7 @@ function App() {
                 <div className="panel-heading">
                   <div>
                     <span className="section-kicker">AT A GLANCE</span>
-                    <h3>지수 범위</h3>
+                    <h3>일별 기사 수 범위</h3>
                   </div>
                   <span className="range-sparkle" aria-hidden="true">✳</span>
                 </div>
@@ -600,7 +605,7 @@ function App() {
                 </div>
                 <p className="range-footnote">
                   {dashboard.summary
-                    ? `${dashboard.summary.metric_name} 기준`
+                    ? '수집된 전체 기간 기준'
                     : '트렌드 요약을 불러오지 못했습니다.'}
                 </p>
               </article>
@@ -610,7 +615,7 @@ function App() {
               <div className="panel-heading">
                 <div>
                   <span className="section-kicker">LATEST SIGNALS</span>
-                  <h3>최근 트렌드 기록</h3>
+                  <h3>최근 기사 수 기록</h3>
                 </div>
                 <span className="activity-count">
                   {formatNumber(dashboard.points.length)}개 기록

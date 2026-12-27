@@ -17,7 +17,11 @@ Blueprint 생성 시 `FIRESTORE_CREDENTIALS_JSON`, `GEMINI_API_KEY`, `CORS_ORIGI
 
 프론트엔드 대시보드는 FastAPI의 트렌드 요약·차트·채팅 API를 사용합니다. Render에 백엔드를 배포한 뒤 Vercel 프로젝트의 Environment Variables에 `VITE_API_BASE_URL`을 추가하고 Render 서비스의 실제 기본 주소를 설정하세요. 환경 변수는 빌드 시 포함되므로 값을 바꾼 뒤에는 재배포해야 합니다. 대시보드에서도 백엔드 주소와 사용자 ID를 입력해 연결할 수 있으며, 기본 사용자 ID는 `user_123`입니다.
 
-백엔드에는 해당 사용자의 Firestore 데이터가 있어야 합니다. 데이터가 없다면 대시보드에서 샘플 데이터 생성을 선택할 수 있습니다.
+백엔드에는 해당 사용자의 Firestore 데이터가 있어야 합니다. 대시보드는 GitHub Actions가 매일 수집하는 K-뷰티 관련 뉴스 기사 수(`k_beauty_news_count`)를 표시합니다.
+
+## 일별 뉴스 기사 수 수집
+
+GitHub 저장소의 Settings > Secrets and variables > Actions에 `FIRESTORE_CREDENTIALS_JSON`을 추가하면 매일 12:23(한국 시간) 무렵 자동으로 수집합니다. 바로 실행하려면 Actions > "K-뷰티 뉴스 기사 수 수집" > Run workflow를 누릅니다. 출처는 [GDELT Project](https://www.gdeltproject.org/)이며, 검색식은 `collector/collect_news_count.py`의 `QUERY`에 있습니다.
 
 # 💄 K-뷰티 트렌드 AI 마케팅 비서 (K-Beauty Trend AI Assistant)
 
